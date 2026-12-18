@@ -4,6 +4,8 @@ import { DonorRegistration } from './pages/DonorRegistration'
 import { RequestBlood } from './pages/RequestBlood'
 import { NotificationOptOut } from './pages/NotificationOptOut'
 import { CoordinatorLogin } from './pages/CoordinatorLogin'
+import { ForgotPassword } from './pages/ForgotPassword'
+import { UpdatePassword } from './pages/UpdatePassword'
 import { CoordinatorDashboard } from './pages/CoordinatorDashboard'
 import { ProtectedCoordinatorRoute } from './components/ProtectedCoordinatorRoute'
 
@@ -16,6 +18,8 @@ export function App() {
         <Route path="/request" element={<RequestBlood />} />
         <Route path="/notifications/opt-out" element={<NotificationOptOut />} />
         <Route path="/coordinator/login" element={<CoordinatorLogin />} />
+        <Route path="/coordinator/forgot-password" element={<ForgotPassword />} />
+        <Route path="/update-password" element={<UpdatePassword />} />
         <Route
           path="/coordinator"
           element={

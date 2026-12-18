@@ -131,13 +131,13 @@ This adds:
    - **Framework Preset:** Vite
    - **Build Command:** `npm run build`
    - **Output Directory:** `dist`
-   - SPA routing for `/donate`, `/request`, `/coordinator/login`, `/coordinator`, and `/notifications/opt-out` is configured in [`vercel.json`](vercel.json) so direct visits and page refreshes do not return `404`.
+   - SPA routing for `/donate`, `/request`, `/coordinator/login`, `/coordinator/forgot-password`, `/update-password`, `/coordinator`, and `/notifications/opt-out` is configured in [`vercel.json`](vercel.json) so direct visits and page refreshes do not return `404`.
 3. **Configure Vercel Environment Variables** (Project → **Settings** → **Environment Variables**):
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_ANON_KEY`
    > Only these two public frontend variables belong in Vercel. Never add `SUPABASE_SERVICE_ROLE_KEY`, `RESEND_API_KEY`, `WEBHOOK_SECRET`, `OTP_HMAC_SECRET`, or `DEMO_TEST_EMAIL` to Vercel frontend variables.
 4. **Update Post-Deploy URLs in Supabase:**
-   - In Supabase Dashboard → **Authentication** → **URL Configuration**, set **Site URL** to your Vercel deployment URL (e.g. `https://amrita-lifeline.vercel.app`) and add it to **Redirect URLs**.
+   - In Supabase Dashboard → **Authentication** → **URL Configuration**, set **Site URL** to `https://amrita-lifeline.vercel.app` and add `https://amrita-lifeline.vercel.app/update-password` (and `https://amrita-lifeline.vercel.app/**` if desired) to **Redirect URLs** so coordinator password recovery links work in production.
    - Update `PUBLIC_SITE_URL` in Supabase Edge Function secrets to match your Vercel URL.
 
 ---

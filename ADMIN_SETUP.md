@@ -56,6 +56,7 @@ This guide explains how to authorise your first campus coordinator account secur
 
 8. **Open `/coordinator/login` and Sign In**
    - Ensure your frontend `.env` file has your project's `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (copied from `.env.example`).
+   - In Supabase Dashboard → **Authentication** → **URL Configuration** → **Redirect URLs**, include `https://amrita-lifeline.vercel.app/update-password` so coordinator **Forgot password?** recovery emails redirect cleanly.
    - Start the app (`npm run dev`) or open your deployed site and visit `/coordinator/login`.
    - Sign in using your institutional email and the password you set in Step 4.
 

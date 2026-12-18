@@ -138,12 +138,20 @@ export function CoordinatorLogin() {
             </div>
 
             <div>
-              <label
-                htmlFor="coordinator-password"
-                className="mb-1.5 block text-sm font-medium text-[#202124]"
-              >
-                Password
-              </label>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="coordinator-password"
+                  className="block text-sm font-medium text-[#202124]"
+                >
+                  Password
+                </label>
+                <Link
+                  to="/coordinator/forgot-password"
+                  className="text-xs font-medium text-[#B52F3B] transition-colors hover:text-[#842632] hover:underline"
+                >
+                  Forgot password?
+                </Link>
+              </div>
               <input
                 id="coordinator-password"
                 type="password"
