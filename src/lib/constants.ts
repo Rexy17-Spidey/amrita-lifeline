@@ -89,6 +89,6 @@ export const NOTIFICATION_MODE_META: Record<
 export const INSTITUTION_NAME = 'Amrita Vishwa Vidyapeetham'
 export const CAMPUS_NAME = 'Amritapuri, Kerala'
 export const PILOT_SCHOOL = 'School of Biotechnology'
-export const COORDINATOR_CONTACT_PLACEHOLDER = 'rahulvinaykumar68@gmail.com (Placeholder)'
+export const COORDINATOR_CONTACT_PLACEHOLDER = 'rahulvinaykumar68@gmail.com'
 export const SUPPORT_EMAIL = 'amritalifeline.support@gmail.com'
 export const SUPPORT_MAILTO_SUBJECT = 'Amrita Lifeline - Support Request'
