@@ -208,27 +208,57 @@ export async function confirmOptOutCode(
   return data as { ok: boolean; message: string }
 }
 
-export async function verifyCurrentCoordinator(): Promise<CoordinatorRecord | null> {
+export async function verifyCurrentCoordinator(
+  userIdOverride?: string,
+): Promise<CoordinatorRecord | null> {
   if (!isSupabaseConfigured || !supabase) {
     return null
   }
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser()
 
-  if (userError || !user) {
-    return null
+  let targetUserId = userIdOverride
+  if (!targetUserId) {
+    const {
+      data: { user },
+      error: userError,
+    } = await supabase.auth.getUser()
+
+    if (userError) {
+      if (import.meta.env.DEV) {
+        console.warn('[Amrita Lifeline] Auth user lookup failed:', userError.message)
+      }
+      throw new Error(`Authentication verification failed: ${userError.message}`)
+    }
+    if (!user) {
+      return null
+    }
+    targetUserId = user.id
   }
 
   const { data, error } = await supabase
     .from('coordinators')
     .select('user_id, email, full_name, is_active')
-    .eq('user_id', user.id)
+    .eq('user_id', targetUserId)
     .eq('is_active', true)
     .maybeSingle()
 
-  if (error || !data) {
+  if (error) {
+    if (import.meta.env.DEV) {
+      console.warn('[Amrita Lifeline] Coordinator lookup error:', {
+        code: error.code,
+        message: error.message,
+      })
+    }
+    throw new Error(
+      `Unable to verify coordinator status${error.code ? ` (${error.code})` : ''}: ${error.message}`,
+    )
+  }
+
+  if (!data) {
+    if (import.meta.env.DEV) {
+      console.warn('[Amrita Lifeline] No active coordinator row returned for auth.uid()', {
+        userId: targetUserId,
+      })
+    }
     return null
   }
 

@@ -355,6 +355,9 @@ create policy "Public can read active departments"
   using (is_active = true);
 
 -- Coordinators: authenticated users can check only their own coordinator row
+revoke all on table public.coordinators from anon;
+grant select on table public.coordinators to authenticated;
+
 drop policy if exists "Coordinators can view own status" on public.coordinators;
 create policy "Coordinators can view own status"
   on public.coordinators

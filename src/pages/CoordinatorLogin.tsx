@@ -10,7 +10,7 @@ import { isValidEmail } from '../lib/validation'
 
 export function CoordinatorLogin() {
   const navigate = useNavigate()
-  const { coordinator, loading: authLoading } = useCoordinatorAuth()
+  const { coordinator, loading: authLoading, error: authError } = useCoordinatorAuth()
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -48,7 +48,7 @@ export function CoordinatorLogin() {
 
     setIsSubmitting(true)
     try {
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: email.trim().toLowerCase(),
         password,
       })
@@ -58,7 +58,7 @@ export function CoordinatorLogin() {
         return
       }
 
-      const verified = await verifyCurrentCoordinator()
+      const verified = await verifyCurrentCoordinator(data.user?.id)
       if (!verified) {
         await supabase.auth.signOut()
         setSubmitError(
@@ -69,6 +69,7 @@ export function CoordinatorLogin() {
 
       navigate('/coordinator', { replace: true })
     } catch (err) {
+      await supabase.auth.signOut().catch(() => {})
       setSubmitError(
         err instanceof Error ? err.message : 'Unable to sign in. Please try again.',
       )
@@ -173,7 +174,9 @@ export function CoordinatorLogin() {
               )}
             </div>
 
-            {submitError && <StatusAlert variant="error">{submitError}</StatusAlert>}
+            {(submitError || authError) && (
+              <StatusAlert variant="error">{submitError || authError}</StatusAlert>
+            )}
 
             <button
               type="submit"
