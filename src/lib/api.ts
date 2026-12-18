@@ -7,6 +7,7 @@ import type {
   CoordinatorRecord,
   DonorRecord,
   DonorSubmission,
+  ManagedCoordinatorView,
   NotificationDeliveryRecord,
   NotificationMode,
   NotificationSettingsRecord,
@@ -236,7 +237,7 @@ export async function verifyCurrentCoordinator(
 
   const { data, error } = await supabase
     .from('coordinators')
-    .select('user_id, email, full_name, is_active')
+    .select('user_id, email, full_name, role, is_active')
     .eq('user_id', targetUserId)
     .eq('is_active', true)
     .maybeSingle()
@@ -457,13 +458,13 @@ export async function fetchTestNotificationDeliveries(): Promise<NotificationDel
   return (data ?? []) as NotificationDeliveryRecord[]
 }
 
-export async function triggerTestDonorNotification(
-  requestId: string,
-): Promise<NotifyResultSummary> {
+async function invokeEdgeFunctionWithError<T>(
+  functionName: string,
+  body: Record<string, unknown>,
+  fallbackError: string,
+): Promise<T> {
   const client = getClient()
-  const { data, error } = await client.functions.invoke('send-test-notification', {
-    body: { requestId },
-  })
+  const { data, error } = await client.functions.invoke(functionName, { body })
 
   if (error) {
     const context = (error as { context?: Response }).context
@@ -473,8 +474,69 @@ export async function triggerTestDonorNotification(
         throw new Error(payload.error)
       }
     }
-    throw new Error(error.message || 'Unable to send restricted test email.')
+    throw new Error(error.message || fallbackError)
   }
 
-  return data as NotifyResultSummary
+  return data as T
+}
+
+export async function triggerTestDonorNotification(
+  requestId: string,
+): Promise<NotifyResultSummary> {
+  return invokeEdgeFunctionWithError<NotifyResultSummary>(
+    'send-test-notification',
+    { requestId },
+    'Unable to send restricted test email.',
+  )
+}
+
+export async function fetchManagedCoordinators(): Promise<ManagedCoordinatorView[]> {
+  const res = await invokeEdgeFunctionWithError<{ coordinators: ManagedCoordinatorView[] }>(
+    'manage-coordinators',
+    { action: 'list' },
+    'Unable to load coordinators.',
+  )
+  return res.coordinators ?? []
+}
+
+export async function inviteCoordinator(
+  email: string,
+  fullName: string,
+): Promise<{ coordinator: ManagedCoordinatorView; message: string }> {
+  return invokeEdgeFunctionWithError<{ coordinator: ManagedCoordinatorView; message: string }>(
+    'manage-coordinators',
+    { action: 'invite', email, fullName },
+    'Unable to send coordinator invitation.',
+  )
+}
+
+export async function addExistingCoordinator(
+  email: string,
+  fullName: string,
+): Promise<{ coordinator: ManagedCoordinatorView; message: string }> {
+  return invokeEdgeFunctionWithError<{ coordinator: ManagedCoordinatorView; message: string }>(
+    'manage-coordinators',
+    { action: 'add_existing', email, fullName },
+    'Unable to add existing Auth account as coordinator.',
+  )
+}
+
+export async function deactivateCoordinator(
+  userId: string,
+): Promise<{ coordinator: ManagedCoordinatorView; message: string }> {
+  return invokeEdgeFunctionWithError<{ coordinator: ManagedCoordinatorView; message: string }>(
+    'manage-coordinators',
+    { action: 'deactivate', userId },
+    'Unable to deactivate coordinator.',
+  )
+}
+
+export async function reactivateCoordinator(
+  userId: string,
+): Promise<{ coordinator: ManagedCoordinatorView; message: string }> {
+  return invokeEdgeFunctionWithError<{ coordinator: ManagedCoordinatorView; message: string }>(
+    'manage-coordinators',
+    { action: 'reactivate', userId },
+    'Unable to reactivate coordinator.',
+  )
 }

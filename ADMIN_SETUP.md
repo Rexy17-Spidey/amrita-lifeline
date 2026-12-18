@@ -30,26 +30,27 @@ This guide explains how to authorise your first campus coordinator account secur
    - Return to **Authentication** → **Users** in the Supabase Dashboard.
    - Locate your email row and copy the **User UID** (UUID, e.g. `00000000-0000-0000-0000-000000000000`).
 
-6. **Add This UUID to `public.coordinators`**
-   - Open **SQL Editor** in the Supabase Dashboard and run the exact SQL statement below, replacing the placeholders with your actual Auth UUID, institutional email, and full name:
+6. **Add This UUID to `public.coordinators` as the Initial Owner**
+   - Open **SQL Editor** in the Supabase Dashboard and run [`supabase/migrations/20261218_coordinator_roles.sql`](supabase/migrations/20261218_coordinator_roles.sql) if upgrading an existing database, then ensure your initial owner record exists:
 
    ```sql
-   insert into public.coordinators (user_id, email, full_name, is_active)
+   insert into public.coordinators (user_id, email, full_name, role, is_active)
    values (
      '<YOUR_SUPABASE_AUTH_USER_UUID>',
      '<YOUR_INSTITUTIONAL_EMAIL>',
      '<YOUR_FULL_NAME>',
+     'owner',
      true
    );
    ```
 
-   *(Exact table columns in `public.coordinators`: `user_id uuid primary key`, `email text not null unique`, `full_name text`, `is_active boolean not null default true`, `created_at timestamptz not null default now()`.)*
+   *(Exact table columns in `public.coordinators`: `user_id uuid primary key`, `email text not null unique`, `full_name text`, `role text not null default 'coordinator'`, `is_active boolean not null default true`, `created_at timestamptz not null default now()`.)*
 
 7. **Confirm That Your Account Is Active**
-   - Run this query in **SQL Editor** to confirm your row exists and `is_active = true`:
+   - Run this query in **SQL Editor** to confirm your row exists, `role = 'owner'`, and `is_active = true`:
 
    ```sql
-   select user_id, email, full_name, is_active, created_at
+   select user_id, email, full_name, role, is_active, created_at
    from public.coordinators
    where user_id = '<YOUR_SUPABASE_AUTH_USER_UUID>';
    ```

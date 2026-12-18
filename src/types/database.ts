@@ -126,9 +126,19 @@ export interface NotifyResultSummary {
   message: string
 }
 
+export type CoordinatorRole = 'owner' | 'coordinator'
+
+export type CoordinatorActivationStatus = 'active' | 'invited_pending' | 'deactivated'
+
 export interface CoordinatorRecord {
   user_id: string
   email: string
   full_name: string | null
+  role: CoordinatorRole
   is_active: boolean
+}
+
+export interface ManagedCoordinatorView extends CoordinatorRecord {
+  created_at: string
+  activation_status: CoordinatorActivationStatus
 }

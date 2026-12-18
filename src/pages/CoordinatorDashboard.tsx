@@ -15,11 +15,13 @@ import {
   Search,
   Send,
   Settings,
+  Shield,
   ShieldCheck,
   Trash2,
   Users,
 } from 'lucide-react'
 import { BrandMark } from '../components/BrandMark'
+import { ManageCoordinatorsPanel } from '../components/ManageCoordinatorsPanel'
 import { Modal } from '../components/Modal'
 import { StatusAlert } from '../components/StatusAlert'
 import { useCoordinatorAuth } from '../hooks/useCoordinatorAuth'
@@ -60,7 +62,7 @@ import type {
   RequestStatus,
 } from '../types/database'
 
-type DashboardTab = 'donors' | 'requests' | 'settings'
+type DashboardTab = 'donors' | 'requests' | 'settings' | 'coordinators'
 
 const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
   pending_verification: 'bg-amber-50 text-amber-800 border-amber-200',
@@ -73,6 +75,7 @@ const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
 export function CoordinatorDashboard() {
   const navigate = useNavigate()
   const { coordinator, signOut } = useCoordinatorAuth()
+  const isOwner = coordinator?.role === 'owner'
 
   const [activeTab, setActiveTab] = useState<DashboardTab>('donors')
 
@@ -537,6 +540,27 @@ export function CoordinatorDashboard() {
               <span className="sm:hidden">Settings</span>
             </button>
 
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('coordinators')
+                  setActionError(null)
+                  setActionMessage(null)
+                }}
+                className={[
+                  'inline-flex items-center gap-2 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors sm:px-3',
+                  activeTab === 'coordinators'
+                    ? 'bg-[#F8E9EA] text-[#842632]'
+                    : 'text-[#6B7280] hover:bg-[#FAFAF8] hover:text-[#202124]',
+                ].join(' ')}
+              >
+                <Shield className="h-4 w-4" />
+                <span className="hidden sm:inline">Manage Coordinators</span>
+                <span className="sm:hidden">Team</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleLogout}
@@ -558,7 +582,9 @@ export function CoordinatorDashboard() {
                   ? 'Registered Donors'
                   : activeTab === 'requests'
                     ? 'Submitted Blood Requests'
-                    : 'Notification Settings'}
+                    : activeTab === 'coordinators' && isOwner
+                      ? 'Manage Coordinators'
+                      : 'Notification Settings'}
               </h1>
               {demoState.active && (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E3B4B8] bg-[#F8E9EA] px-2.5 py-0.5 text-xs font-semibold text-[#842632]">
@@ -1154,6 +1180,11 @@ export function CoordinatorDashboard() {
               </form>
             )}
           </section>
+        )}
+
+        {/* MANAGE COORDINATORS SECTION (Active Owners Only) */}
+        {activeTab === 'coordinators' && isOwner && coordinator && (
+          <ManageCoordinatorsPanel currentUserId={coordinator.user_id} />
         )}
       </main>
 

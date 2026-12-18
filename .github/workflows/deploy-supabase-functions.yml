@@ -47,5 +47,8 @@ jobs:
       - name: Deploy donor-opt-out
         run: supabase functions deploy donor-opt-out --project-ref "$SUPABASE_PROJECT_REF" --use-api --yes
 
+      - name: Deploy manage-coordinators
+        run: supabase functions deploy manage-coordinators --project-ref "$SUPABASE_PROJECT_REF" --use-api --yes
+
       - name: Verify deployed functions
         run: supabase functions list --project-ref "$SUPABASE_PROJECT_REF"

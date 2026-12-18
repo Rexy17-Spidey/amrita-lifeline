@@ -30,6 +30,7 @@ create table if not exists public.coordinators (
   user_id uuid primary key references auth.users(id) on delete cascade,
   email text not null unique,
   full_name text,
+  role text not null default 'coordinator' check (role in ('owner', 'coordinator')),
   is_active boolean not null default true,
   created_at timestamptz not null default now()
 );
@@ -51,6 +52,25 @@ $$;
 
 revoke all on function public.is_authorised_coordinator() from public;
 grant execute on function public.is_authorised_coordinator() to authenticated;
+
+create or replace function public.is_coordinator_owner()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.coordinators c
+    where c.user_id = auth.uid()
+      and c.is_active = true
+      and c.role = 'owner'
+  );
+$$;
+
+revoke all on function public.is_coordinator_owner() from public;
+grant execute on function public.is_coordinator_owner() to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- 3. Donors Table (private roll_number, email verification, notification consent)
@@ -347,6 +367,9 @@ alter table public.notification_deliveries enable row level security;
 alter table public.test_notification_deliveries enable row level security;
 
 -- Departments: public read of active departments
+revoke all on table public.departments from anon, authenticated;
+grant select on table public.departments to anon, authenticated;
+
 drop policy if exists "Public can read active departments" on public.departments;
 create policy "Public can read active departments"
   on public.departments
@@ -355,7 +378,7 @@ create policy "Public can read active departments"
   using (is_active = true);
 
 -- Coordinators: authenticated users can check only their own coordinator row
-revoke all on table public.coordinators from anon;
+revoke all on table public.coordinators from anon, authenticated;
 grant select on table public.coordinators to authenticated;
 
 drop policy if exists "Coordinators can view own status" on public.coordinators;
@@ -367,6 +390,9 @@ create policy "Coordinators can view own status"
 
 -- Donors:
 -- Public visitors can INSERT only; cannot set email_verified_at or read/update/delete rows.
+revoke all on table public.donors from anon, authenticated;
+grant insert on table public.donors to anon, authenticated;
+grant select, update, delete on table public.donors to authenticated;
 drop policy if exists "Public can submit donor registration" on public.donors;
 create policy "Public can submit donor registration"
   on public.donors
@@ -403,6 +429,9 @@ create policy "Coordinators can delete donors"
 
 -- Blood Requests:
 -- Public visitors can INSERT only, forced into unverified initial state.
+revoke all on table public.blood_requests from anon, authenticated;
+grant insert on table public.blood_requests to anon, authenticated;
+grant select, update, delete on table public.blood_requests to authenticated;
 drop policy if exists "Public can submit blood request" on public.blood_requests;
 create policy "Public can submit blood request"
   on public.blood_requests
@@ -439,9 +468,15 @@ create policy "Coordinators can delete blood requests"
   to authenticated
   using (public.is_authorised_coordinator());
 
--- Verification & rate-limit tables have RLS enabled with zero client policies (service_role only).
+-- Verification & rate-limit tables have RLS enabled with zero client privileges/policies (service_role only).
+revoke all on table public.donor_email_verifications from anon, authenticated;
+revoke all on table public.request_verifications from anon, authenticated;
+revoke all on table public.opt_out_verifications from anon, authenticated;
+revoke all on table public.rate_limits from anon, authenticated;
 
 -- Notification Settings: coordinators only
+revoke all on table public.notification_settings from anon, authenticated;
+grant select, update on table public.notification_settings to authenticated;
 drop policy if exists "Coordinators can view notification settings" on public.notification_settings;
 create policy "Coordinators can view notification settings"
   on public.notification_settings
@@ -458,6 +493,9 @@ create policy "Coordinators can update notification settings"
   with check (public.is_authorised_coordinator());
 
 -- Notification Deliveries: coordinators can read delivery logs; writes happen server-side via service_role
+revoke all on table public.notification_deliveries from anon, authenticated;
+grant select on table public.notification_deliveries to authenticated;
+
 drop policy if exists "Coordinators can view notification deliveries" on public.notification_deliveries;
 create policy "Coordinators can view notification deliveries"
   on public.notification_deliveries
@@ -466,6 +504,8 @@ create policy "Coordinators can view notification deliveries"
   using (public.is_authorised_coordinator());
 
 -- Test Notification Deliveries: coordinators can read isolated test-email logs; writes happen server-side via service_role
+revoke all on table public.test_notification_deliveries from anon, authenticated;
+grant select on table public.test_notification_deliveries to authenticated;
 drop policy if exists "Coordinators can view test notification deliveries" on public.test_notification_deliveries;
 create policy "Coordinators can view test notification deliveries"
   on public.test_notification_deliveries

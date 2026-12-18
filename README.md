@@ -70,7 +70,7 @@ supabase/
 ## Database Migration Instructions
 
 - **Fresh Supabase project:** Run [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor.
-- **Existing Amrita Lifeline database:** Run [`supabase/migrations/20261217_roll_number_and_notifications.sql`](supabase/migrations/20261217_roll_number_and_notifications.sql) (if upgrading from MVP), [`supabase/migrations/20261217_security_audit_hardening.sql`](supabase/migrations/20261217_security_audit_hardening.sql), and [`supabase/migrations/20261217_test_email_deliveries.sql`](supabase/migrations/20261217_test_email_deliveries.sql) in the Supabase SQL Editor.
+- **Existing Amrita Lifeline database:** Run [`supabase/migrations/20261217_roll_number_and_notifications.sql`](supabase/migrations/20261217_roll_number_and_notifications.sql) (if upgrading from MVP), [`supabase/migrations/20261217_security_audit_hardening.sql`](supabase/migrations/20261217_security_audit_hardening.sql), [`supabase/migrations/20261217_test_email_deliveries.sql`](supabase/migrations/20261217_test_email_deliveries.sql), [`supabase/migrations/20261218_coordinator_rls_verify.sql`](supabase/migrations/20261218_coordinator_rls_verify.sql), and [`supabase/migrations/20261218_coordinator_roles.sql`](supabase/migrations/20261218_coordinator_roles.sql) in the Supabase SQL Editor.
 
 This adds:
 - `donors.roll_number` with a case-insensitive trimmed unique index (`idx_donors_roll_number_unique`), `donors.email_verified_at`, `notification_consent`, timestamps, and a 256-bit `unsubscribe_token`.
@@ -105,9 +105,10 @@ This adds:
    supabase functions deploy verify-donor-email --no-verify-jwt
    supabase functions deploy verify-request-contact --no-verify-jwt
    supabase functions deploy donor-opt-out --no-verify-jwt
-   supabase functions deploy send-test-notification --no-verify-jwt
+   supabase functions deploy send-test-notification --use-api
+   supabase functions deploy manage-coordinators --use-api
    ```
-   *(JWT/secret verification is enforced explicitly inside the function handlers: `notify-matching-donors` checks either `x-webhook-secret` or an active coordinator's Supabase JWT, and `send-test-notification` requires an active coordinator JWT and delivers only to `DEMO_TEST_EMAIL`.)*
+   *(Gateway JWT verification remains enabled on `send-test-notification` and `manage-coordinators`; `manage-coordinators` additionally validates the caller's JWT and active `role = 'owner'` in `public.coordinators`.)*
 
 4. **Restricted Live Test-Email Demonstration (`DEMO_TEST_EMAIL`):**
    - Set `DEMO_TEST_EMAIL` as a server-side Supabase Edge Function secret pointing to your own real institutional email address.
