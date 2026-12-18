@@ -1,0 +1,25 @@
+# Supabase CLI Edge Function configuration for Amrita Lifeline.
+# Gateway JWT verification is disabled ONLY for the four functions below
+# because each enforces application-level authentication/protection in code:
+# - verify-donor-email / verify-request-contact: public OTP flows with HMAC,
+#   rate limiting, send caps, attempt caps, and expiry checks.
+# - donor-opt-out: public opt-out via 256-bit rotated token or OTP ownership
+#   verification with IP and per-email rate limits.
+# - notify-matching-donors: accepts Database Webhooks via constant-time
+#   x-webhook-secret validation or coordinator JWTs verified against
+#   public.coordinators.
+#
+# Unrelated functions (such as send-test-notification) retain default gateway
+# JWT verification (verify_jwt = true).
+
+[functions.verify-donor-email]
+verify_jwt = false
+
+[functions.verify-request-contact]
+verify_jwt = false
+
+[functions.notify-matching-donors]
+verify_jwt = false
+
+[functions.donor-opt-out]
+verify_jwt = false
