@@ -1,6 +1,12 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { createEmailProvider } from '../_shared/emailProvider.ts'
 import {
+  createEdgeHandler,
+  jsonResponse,
+  logEvent,
+  readJsonObject,
+} from '../_shared/http.ts'
+import {
   processBloodRequestNotifications,
   type DispatchSource,
   type EngineBloodRequest,
@@ -10,46 +16,33 @@ import {
 } from '../_shared/notificationEngine.ts'
 import { timingSafeStringEqual } from '../_shared/security.ts'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-webhook-secret',
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-  })
-}
-
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders })
-  }
+Deno.serve(createEdgeHandler('notify-matching-donors', async (req: Request) => {
+    const response = await (async (): Promise<Response> => {
+  if (req.method === 'OPTIONS') return new Response('ok')
 
   if (req.method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed' }, 405)
   }
 
-  const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ''
-  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
-  const webhookSecret = Deno.env.get('WEBHOOK_SECRET') ?? ''
-  const siteBaseUrl = Deno.env.get('PUBLIC_SITE_URL') ?? 'http://localhost:5173'
+  const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim()
+  const serviceRoleKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim()
+  const webhookSecret = (Deno.env.get('WEBHOOK_SECRET') ?? '').trim()
+  const siteBaseUrl = (Deno.env.get('PUBLIC_SITE_URL') ?? 'https://amrita-lifeline.vercel.app').trim()
 
   if (!supabaseUrl || !serviceRoleKey) {
-    return jsonResponse({ error: 'Server Supabase configuration is incomplete.' }, 500)
+    logEvent('notify-matching-donors', 'configuration_error', { code: 'missing_supabase_config' })
+    return jsonResponse({ error: 'Server configuration is incomplete.' }, 500)
   }
 
   const adminClient = createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   })
 
-  const rawBody = (await req.json().catch(() => ({}))) as {
-    requestId?: string
-    source?: DispatchSource
-    record?: { id?: string }
+  const rawBody = await readJsonObject(req)
+  if (!rawBody) {
+    return jsonResponse({ error: 'Invalid or oversized JSON request body.' }, 400)
   }
 
   const incomingSecret = req.headers.get('x-webhook-secret') ?? ''
@@ -65,6 +58,10 @@ Deno.serve(async (req: Request) => {
     const authHeader = req.headers.get('Authorization') ?? ''
     const jwt = authHeader.replace(/^Bearer\s+/i, '').trim()
     if (!jwt) {
+      logEvent('notify-matching-donors', 'authentication_failed', {
+        operation: 'coordinator_dispatch',
+        code: 'missing_token',
+      })
       return jsonResponse({ error: 'Authorisation required.' }, 401)
     }
 
@@ -74,22 +71,38 @@ Deno.serve(async (req: Request) => {
     } = await adminClient.auth.getUser(jwt)
 
     if (userError || !user) {
+      logEvent('notify-matching-donors', 'authentication_failed', {
+        operation: 'coordinator_dispatch',
+        code: 'invalid_token',
+      })
       return jsonResponse({ error: 'Invalid coordinator session.' }, 401)
     }
 
-    const { data: coord } = await adminClient
+    const { data: coord, error: coordinatorError } = await adminClient
       .from('coordinators')
       .select('user_id')
       .eq('user_id', user.id)
       .eq('is_active', true)
       .maybeSingle()
 
+    if (coordinatorError) throw new Error('Coordinator access lookup failed.')
     if (!coord) {
+      logEvent('notify-matching-donors', 'authorization_failed', {
+        operation: 'coordinator_dispatch',
+        code: 'inactive_or_missing_membership',
+      })
       return jsonResponse({ error: 'Forbidden: coordinator access required.' }, 403)
     }
   }
 
-  const requestId = (rawBody.requestId ?? rawBody.record?.id ?? '').trim()
+  const record = rawBody.record
+  const nestedRequestId =
+    record && typeof record === 'object' && !Array.isArray(record) && 'id' in record
+      ? record.id
+      : undefined
+  const requestId =
+    (typeof rawBody.requestId === 'string' ? rawBody.requestId : '') ||
+    (typeof nestedRequestId === 'string' ? nestedRequestId : '')
   if (!UUID_REGEX.test(requestId)) {
     return jsonResponse({ error: 'Invalid or missing requestId.' }, 400)
   }
@@ -133,66 +146,26 @@ Deno.serve(async (req: Request) => {
     },
 
     async claimDeliverySlot(reqId, donorId, ch) {
-      // Attempt atomic initial insert first (UNIQUE (request_id, donor_id, channel) guards races)
-      const { data: inserted, error: insertErr } = await adminClient
-        .from('notification_deliveries')
-        .insert({
-          request_id: reqId,
-          donor_id: donorId,
-          channel: ch,
-          status: 'pending',
-          attempt_count: 1,
-        })
-        .select('id, attempt_count')
-        .single()
+      const { data, error } = await adminClient.rpc('claim_notification_delivery', {
+        p_request_id: reqId,
+        p_donor_id: donorId,
+        p_channel: ch,
+      })
+      if (error) throw new Error('Notification delivery claim failed.')
 
-      if (!insertErr && inserted) {
-        return {
-          claimed: true,
-          deliveryId: inserted.id as string,
-          attemptCount: inserted.attempt_count as number,
-        }
+      const claim = Array.isArray(data) ? data[0] : null
+      if (!claim || typeof claim.delivery_id !== 'string') {
+        return { claimed: false, attemptCount: 0 }
       }
-
-      // Row already exists — only allow atomic retry if status is 'failed'
-      const { data: existing } = await adminClient
-        .from('notification_deliveries')
-        .select('id, status, attempt_count')
-        .eq('request_id', reqId)
-        .eq('donor_id', donorId)
-        .eq('channel', ch)
-        .maybeSingle()
-
-      if (!existing || existing.status !== 'failed') {
-        return { claimed: false, attemptCount: existing?.attempt_count ?? 1 }
-      }
-
-      const nextAttempt = (existing.attempt_count ?? 1) + 1
-      const { data: claimedRetry } = await adminClient
-        .from('notification_deliveries')
-        .update({
-          status: 'pending',
-          attempt_count: nextAttempt,
-          error_message: null,
-        })
-        .eq('id', existing.id)
-        .eq('status', 'failed')
-        .select('id')
-        .maybeSingle()
-
-      if (!claimedRetry) {
-        return { claimed: false, attemptCount: existing.attempt_count }
-      }
-
       return {
         claimed: true,
-        deliveryId: existing.id as string,
-        attemptCount: nextAttempt,
+        deliveryId: claim.delivery_id,
+        attemptCount: Number(claim.attempt_count),
       }
     },
 
     async markDeliverySent(deliveryId, providerName, messageId) {
-      await adminClient
+      const { error } = await adminClient
         .from('notification_deliveries')
         .update({
           status: 'sent',
@@ -202,10 +175,11 @@ Deno.serve(async (req: Request) => {
           sent_at: new Date().toISOString(),
         })
         .eq('id', deliveryId)
+      if (error) throw new Error('Notification delivery success could not be recorded.')
     },
 
     async markDeliveryFailed(deliveryId, providerName, errorMessage) {
-      await adminClient
+      const { error } = await adminClient
         .from('notification_deliveries')
         .update({
           status: 'failed',
@@ -213,20 +187,23 @@ Deno.serve(async (req: Request) => {
           error_message: errorMessage,
         })
         .eq('id', deliveryId)
+      if (error) throw new Error('Notification delivery failure could not be recorded.')
     },
 
     async markRequestNotificationsSent(reqId) {
-      await adminClient
+      const { error } = await adminClient
         .from('blood_requests')
         .update({ status: 'notifications_sent' })
         .eq('id', reqId)
         .eq('status', 'verified')
+      if (error) throw new Error('Request notification status could not be updated.')
     },
   }
 
   const emailProvider = createEmailProvider({
     RESEND_API_KEY: Deno.env.get('RESEND_API_KEY'),
     RESEND_FROM_EMAIL: Deno.env.get('RESEND_FROM_EMAIL'),
+    RESEND_REPLY_TO: Deno.env.get('RESEND_REPLY_TO'),
   })
 
   try {
@@ -235,11 +212,19 @@ Deno.serve(async (req: Request) => {
       source,
       siteBaseUrl,
     })
+    logEvent('notify-matching-donors', 'dispatch_completed', {
+      operation: source,
+      outcome: result.outcome,
+      count: result.sentCount,
+    })
     return jsonResponse(result, 200)
-  } catch (err) {
-    return jsonResponse(
-      { error: err instanceof Error ? err.message : 'Notification dispatch failed.' },
-      500,
-    )
+  } catch {
+    logEvent('notify-matching-donors', 'dispatch_failed', { code: 'internal_error' })
+    return jsonResponse({ error: 'Notification dispatch failed.' }, 500)
   }
-})
+    })()
+    return response
+  }, {
+    publicSiteUrl: Deno.env.get('PUBLIC_SITE_URL'),
+    allowedOrigins: Deno.env.get('ALLOWED_ORIGINS'),
+  }))

@@ -1,5 +1,11 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { createEmailProvider } from '../_shared/emailProvider.ts'
+import {
+  createEdgeHandler,
+  jsonResponse,
+  logEvent,
+  readJsonObject,
+} from '../_shared/http.ts'
 import type {
   EngineBloodRequest,
   EngineMatchingDonor,
@@ -8,36 +14,24 @@ import type {
 } from '../_shared/notificationEngine.ts'
 import { processRestrictedTestNotification } from '../_shared/testEmailEngine.ts'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-  })
-}
-
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders })
-  }
+Deno.serve(createEdgeHandler('send-test-notification', async (req: Request) => {
+    const response = await (async (): Promise<Response> => {
+  if (req.method === 'OPTIONS') return new Response('ok')
 
   if (req.method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed' }, 405)
   }
 
-  const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ''
-  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
-  const demoTestEmail = Deno.env.get('DEMO_TEST_EMAIL') ?? ''
-  const siteBaseUrl = Deno.env.get('PUBLIC_SITE_URL') ?? 'http://localhost:5173'
+  const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim()
+  const serviceRoleKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim()
+  const demoTestEmail = (Deno.env.get('DEMO_TEST_EMAIL') ?? '').trim()
+  const siteBaseUrl = (Deno.env.get('PUBLIC_SITE_URL') ?? 'https://amrita-lifeline.vercel.app').trim()
 
   if (!supabaseUrl || !serviceRoleKey) {
-    return jsonResponse({ error: 'Server Supabase configuration is incomplete.' }, 500)
+    logEvent('send-test-notification', 'configuration_error', { code: 'missing_supabase_config' })
+    return jsonResponse({ error: 'Server configuration is incomplete.' }, 500)
   }
 
   const adminClient = createClient(supabaseUrl, serviceRoleKey, {
@@ -48,6 +42,10 @@ Deno.serve(async (req: Request) => {
   const authHeader = req.headers.get('Authorization') ?? ''
   const jwt = authHeader.replace(/^Bearer\s+/i, '').trim()
   if (!jwt) {
+    logEvent('send-test-notification', 'authentication_failed', {
+      operation: 'coordinator_dispatch',
+      code: 'missing_token',
+    })
     return jsonResponse({ error: 'Authorisation required.' }, 401)
   }
 
@@ -57,22 +55,34 @@ Deno.serve(async (req: Request) => {
   } = await adminClient.auth.getUser(jwt)
 
   if (userError || !user) {
+    logEvent('send-test-notification', 'authentication_failed', {
+      operation: 'coordinator_dispatch',
+      code: 'invalid_token',
+    })
     return jsonResponse({ error: 'Invalid coordinator session.' }, 401)
   }
 
-  const { data: coord } = await adminClient
+  const { data: coord, error: coordinatorError } = await adminClient
     .from('coordinators')
     .select('user_id')
     .eq('user_id', user.id)
     .eq('is_active', true)
     .maybeSingle()
 
+  if (coordinatorError) throw new Error('Coordinator access lookup failed.')
   if (!coord) {
+    logEvent('send-test-notification', 'authorization_failed', {
+      operation: 'coordinator_dispatch',
+      code: 'inactive_or_missing_membership',
+    })
     return jsonResponse({ error: 'Forbidden: coordinator access required.' }, 403)
   }
 
-  const rawBody = (await req.json().catch(() => ({}))) as { requestId?: string }
-  const requestId = (rawBody.requestId ?? '').trim()
+  const rawBody = await readJsonObject(req)
+  if (!rawBody) {
+    return jsonResponse({ error: 'Invalid or oversized JSON request body.' }, 400)
+  }
+  const requestId = typeof rawBody.requestId === 'string' ? rawBody.requestId.trim() : ''
   if (!UUID_REGEX.test(requestId)) {
     return jsonResponse({ error: 'Invalid or missing requestId.' }, 400)
   }
@@ -120,64 +130,26 @@ Deno.serve(async (req: Request) => {
     },
 
     async claimDeliverySlot(reqId, donorId, ch) {
-      const { data: inserted, error: insertErr } = await adminClient
-        .from('test_notification_deliveries')
-        .insert({
-          request_id: reqId,
-          donor_id: donorId,
-          channel: ch,
-          status: 'pending',
-          attempt_count: 1,
-        })
-        .select('id, attempt_count')
-        .single()
+      const { data, error } = await adminClient.rpc('claim_test_notification_delivery', {
+        p_request_id: reqId,
+        p_donor_id: donorId,
+        p_channel: ch,
+      })
+      if (error) throw new Error('Test notification delivery claim failed.')
 
-      if (!insertErr && inserted) {
-        return {
-          claimed: true,
-          deliveryId: inserted.id as string,
-          attemptCount: inserted.attempt_count as number,
-        }
+      const claim = Array.isArray(data) ? data[0] : null
+      if (!claim || typeof claim.delivery_id !== 'string') {
+        return { claimed: false, attemptCount: 0 }
       }
-
-      const { data: existing } = await adminClient
-        .from('test_notification_deliveries')
-        .select('id, status, attempt_count')
-        .eq('request_id', reqId)
-        .eq('donor_id', donorId)
-        .eq('channel', ch)
-        .maybeSingle()
-
-      if (!existing || existing.status !== 'failed') {
-        return { claimed: false, attemptCount: existing?.attempt_count ?? 1 }
-      }
-
-      const nextAttempt = (existing.attempt_count ?? 1) + 1
-      const { data: claimedRetry } = await adminClient
-        .from('test_notification_deliveries')
-        .update({
-          status: 'pending',
-          attempt_count: nextAttempt,
-          error_message: null,
-        })
-        .eq('id', existing.id)
-        .eq('status', 'failed')
-        .select('id')
-        .maybeSingle()
-
-      if (!claimedRetry) {
-        return { claimed: false, attemptCount: existing.attempt_count }
-      }
-
       return {
         claimed: true,
-        deliveryId: existing.id as string,
-        attemptCount: nextAttempt,
+        deliveryId: claim.delivery_id,
+        attemptCount: Number(claim.attempt_count),
       }
     },
 
     async markDeliverySent(deliveryId, providerName, messageId) {
-      await adminClient
+      const { error } = await adminClient
         .from('test_notification_deliveries')
         .update({
           status: 'sent',
@@ -187,10 +159,11 @@ Deno.serve(async (req: Request) => {
           sent_at: new Date().toISOString(),
         })
         .eq('id', deliveryId)
+      if (error) throw new Error('Test delivery success could not be recorded.')
     },
 
     async markDeliveryFailed(deliveryId, providerName, errorMessage) {
-      await adminClient
+      const { error } = await adminClient
         .from('test_notification_deliveries')
         .update({
           status: 'failed',
@@ -198,6 +171,7 @@ Deno.serve(async (req: Request) => {
           error_message: errorMessage,
         })
         .eq('id', deliveryId)
+      if (error) throw new Error('Test delivery failure could not be recorded.')
     },
 
     async markRequestNotificationsSent() {
@@ -208,6 +182,7 @@ Deno.serve(async (req: Request) => {
   const emailProvider = createEmailProvider({
     RESEND_API_KEY: Deno.env.get('RESEND_API_KEY'),
     RESEND_FROM_EMAIL: Deno.env.get('RESEND_FROM_EMAIL'),
+    RESEND_REPLY_TO: Deno.env.get('RESEND_REPLY_TO'),
   })
 
   try {
@@ -216,11 +191,19 @@ Deno.serve(async (req: Request) => {
       demoTestEmail,
       siteBaseUrl,
     })
+    logEvent('send-test-notification', 'dispatch_completed', {
+      operation: 'coordinator',
+      outcome: result.outcome,
+      count: result.sentCount,
+    })
     return jsonResponse(result, 200)
-  } catch (err) {
-    return jsonResponse(
-      { error: err instanceof Error ? err.message : 'Test email dispatch failed.' },
-      400,
-    )
+  } catch {
+    logEvent('send-test-notification', 'dispatch_failed', { code: 'internal_error' })
+    return jsonResponse({ error: 'Test email dispatch failed.' }, 500)
   }
-})
+    })()
+    return response
+  }, {
+    publicSiteUrl: Deno.env.get('PUBLIC_SITE_URL'),
+    allowedOrigins: Deno.env.get('ALLOWED_ORIGINS'),
+  }))

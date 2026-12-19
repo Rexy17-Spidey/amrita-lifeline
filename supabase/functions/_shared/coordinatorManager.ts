@@ -1,3 +1,5 @@
+import { logEvent } from './http.ts'
+
 export type CoordinatorRole = 'owner' | 'coordinator'
 
 export type ActivationStatus = 'active' | 'invited_pending' | 'deactivated'
@@ -48,9 +50,11 @@ export interface AuthAdminAdapter {
 
 export class CoordinatorActionError extends Error {
   readonly status: number
-  constructor(status: number, message: string) {
+  readonly details?: Record<string, unknown>
+  constructor(status: number, message: string, details?: Record<string, unknown>) {
     super(message)
     this.status = status
+    this.details = details
     this.name = 'CoordinatorActionError'
   }
 }
@@ -64,6 +68,33 @@ export type ManageCoordinatorAction =
   | { action: 'add_existing'; email: string; fullName: string }
   | { action: 'deactivate'; userId: string }
   | { action: 'reactivate'; userId: string }
+
+function parseManageCoordinatorAction(value: unknown): ManageCoordinatorAction | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  if (record.action === 'list') return { action: 'list' }
+  if (
+    record.action === 'invite' &&
+    typeof record.email === 'string' &&
+    typeof record.fullName === 'string'
+  ) {
+    return { action: 'invite', email: record.email, fullName: record.fullName }
+  }
+  if (
+    record.action === 'add_existing' &&
+    typeof record.email === 'string' &&
+    typeof record.fullName === 'string'
+  ) {
+    return { action: 'add_existing', email: record.email, fullName: record.fullName }
+  }
+  if (
+    (record.action === 'deactivate' || record.action === 'reactivate') &&
+    typeof record.userId === 'string'
+  ) {
+    return { action: record.action, userId: record.userId }
+  }
+  return null
+}
 
 function resolveActivationStatus(
   row: ManagedCoordinatorRow,
@@ -108,7 +139,12 @@ export async function executeManageCoordinatorAction(
   payload: ManageCoordinatorAction,
 ): Promise<
   | { coordinators: ManagedCoordinatorView[] }
-  | { coordinator: ManagedCoordinatorView; message: string }
+  | {
+    coordinator: ManagedCoordinatorView
+    message: string
+    invitationStatus?: 'accepted'
+    membershipStatus?: 'created'
+  }
 > {
   if (!callerUserId || !UUID_REGEX.test(callerUserId)) {
     throw new CoordinatorActionError(401, 'Authentication required.')
@@ -168,24 +204,44 @@ export async function executeManageCoordinatorAction(
     if (!inviteRes.ok) {
       throw new CoordinatorActionError(
         502,
-        `Invitation could not be sent (${inviteRes.error}). Ensure Supabase Auth SMTP is configured for invitations; no coordinator record was created.`,
+        'Invitation could not be sent. Check Supabase Auth email configuration and function logs; no coordinator record was created.',
+        { invitationStatus: 'failed', membershipStatus: 'not_created' },
       )
     }
 
-    const inserted = await store.insertCoordinator({
-      user_id: inviteRes.user.id,
-      email,
-      full_name: fullName,
-      role: 'coordinator',
-      is_active: true,
-    })
+    let inserted: ManagedCoordinatorRow
+    try {
+      inserted = await store.insertCoordinator({
+        user_id: inviteRes.user.id,
+        email,
+        full_name: fullName,
+        role: 'coordinator',
+        is_active: true,
+      })
+    } catch {
+      logEvent('manage-coordinators', 'invitation_membership_failed', {
+        operation: 'invite',
+        outcome: 'reconciliation_required',
+      })
+      throw new CoordinatorActionError(
+        502,
+        'Supabase Auth accepted the invitation request, but coordinator membership could not be confirmed. The Auth account was not deleted. Check the coordinator list; if no membership exists, use Add Existing Auth Account to reconcile without sending another invitation.',
+        {
+          invitationStatus: 'accepted',
+          membershipStatus: 'unknown',
+          reconciliationAction: 'add_existing',
+        },
+      )
+    }
 
     return {
       coordinator: {
         ...inserted,
         activation_status: resolveActivationStatus(inserted, inviteRes.user),
       },
-      message: `Invitation sent to ${email} and coordinator membership created.`,
+      message: `Supabase Auth accepted the invitation request and coordinator membership was created for ${email}. Email delivery depends on Supabase Auth configuration.`,
+      invitationStatus: 'accepted',
+      membershipStatus: 'created',
     }
   }
 
@@ -300,4 +356,69 @@ export async function executeManageCoordinatorAction(
   }
 
   throw new CoordinatorActionError(400, 'Unsupported coordinator management action.')
+}
+
+export interface ManageCoordinatorsHttpResult {
+  status: number
+  body: Record<string, unknown>
+}
+
+/**
+ * Pure HTTP-level coordinator management handler separating caller JWT
+ * verification from the administrative service-role data/auth stores.
+ */
+export async function handleManageCoordinatorsHttp(params: {
+  authorizationHeader: string | null
+  verifyCallerJwt: (jwt: string) => Promise<string | null>
+  rawBody: unknown
+  store: CoordinatorManagerStore
+  authAdmin: AuthAdminAdapter
+}): Promise<ManageCoordinatorsHttpResult> {
+  const jwt = (params.authorizationHeader ?? '').replace(/^Bearer\s+/i, '').trim()
+  if (!jwt) {
+    logEvent('manage-coordinators', 'authentication_failed', {
+      operation: 'owner_management',
+      code: 'missing_token',
+    })
+    return { status: 401, body: { error: 'Authentication required.' } }
+  }
+
+  let callerUserId: string | null = null
+  try {
+    callerUserId = await params.verifyCallerJwt(jwt)
+  } catch {
+    callerUserId = null
+  }
+
+  if (!callerUserId) {
+    logEvent('manage-coordinators', 'authentication_failed', {
+      operation: 'owner_management',
+      code: 'invalid_token',
+    })
+    return { status: 401, body: { error: 'Invalid or expired authentication session.' } }
+  }
+
+  const parsed = parseManageCoordinatorAction(params.rawBody)
+  if (!parsed) {
+    return { status: 400, body: { error: 'Invalid action or request fields.' } }
+  }
+
+  try {
+    const result = await executeManageCoordinatorAction(
+      params.store,
+      params.authAdmin,
+      callerUserId,
+      parsed as ManageCoordinatorAction,
+    )
+    return { status: 200, body: result as Record<string, unknown> }
+  } catch (err) {
+    if (err instanceof CoordinatorActionError) {
+      return {
+        status: err.status,
+        body: { error: err.message, ...err.details },
+      }
+    }
+    logEvent('manage-coordinators', 'management_action_failed', { code: 'internal_error' })
+    return { status: 500, body: { error: 'Coordinator management request failed.' } }
+  }
 }

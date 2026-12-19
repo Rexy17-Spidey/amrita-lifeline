@@ -33,11 +33,13 @@ supabase/
   schema.sql                                    Full schema + RLS for fresh installs
   migrations/20261217_roll_number_and_notifications.sql  Incremental migration for existing databases
   functions/
-    _shared/emailProvider.ts                    Modular EmailProvider (Resend) & channel interface
-    _shared/messageTemplate.ts                  Deterministic email template (no AI, no roll numbers)
-    _shared/notificationEngine.ts               Notification mode, verification, exact-match & dedupe engine
+    _shared/                                   Shared security, HTTP, email and delivery utilities
+    verify-donor-email/                         Donor OTP verification (Resend)
+    verify-request-contact/                     Requester OTP verification (Resend)
+    donor-opt-out/                              One-click and email OTP consent withdrawal
     notify-matching-donors/index.ts             Edge Function for webhook + manual coordinator dispatch
-    verify-request-contact/index.ts             Edge Function for requester email OTP verification
+    manage-coordinators/                        Owner-only coordinator membership management
+    send-test-notification/                     Coordinator-only allowlisted test delivery
 .env.example                                    Frontend public environment template
 ```
 
@@ -70,9 +72,11 @@ supabase/
 ## Database Migration Instructions
 
 - **Fresh Supabase project:** Run [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor.
-- **Existing Amrita Lifeline database:** Run [`supabase/migrations/20261217_roll_number_and_notifications.sql`](supabase/migrations/20261217_roll_number_and_notifications.sql) (if upgrading from MVP), [`supabase/migrations/20261217_security_audit_hardening.sql`](supabase/migrations/20261217_security_audit_hardening.sql), [`supabase/migrations/20261217_test_email_deliveries.sql`](supabase/migrations/20261217_test_email_deliveries.sql), [`supabase/migrations/20261218_coordinator_rls_verify.sql`](supabase/migrations/20261218_coordinator_rls_verify.sql), and [`supabase/migrations/20261218_coordinator_roles.sql`](supabase/migrations/20261218_coordinator_roles.sql) in the Supabase SQL Editor.
+- **Existing database:** Review the files in [`supabase/migrations/`](supabase/migrations/) against the schema currently deployed. For an installation that needs these upgrades, apply in order: `20261217_roll_number_and_notifications.sql`, `20261217_security_audit_hardening.sql`, `20261217_test_email_deliveries.sql`, `20261218_coordinator_roles.sql`, `20261218_coordinator_rls_verify.sql`, `20261218_service_role_coordinators_grant.sql`, `20261219_notification_reliability.sql`, then `20261220_last_active_owner_delete_guard.sql`. Some files are historical upgrades from older schemas; do not blindly rerun them against an unknown schema. The reliability and owner-guard migrations must be applied before deploying the matching Edge Function changes.
 
-This adds:
+Database migrations are **manual only**. GitHub Actions and Vercel do not execute SQL. Back up the project and verify current hosted schema/grants before applying any migration. Do not run these SQL files automatically against production.
+
+The schema includes:
 - `donors.roll_number` with a case-insensitive trimmed unique index (`idx_donors_roll_number_unique`), `donors.email_verified_at`, `notification_consent`, timestamps, and a 256-bit `unsubscribe_token`.
 - `blood_requests.contact_consent`, `contact_verified`, `email_verified`, `phone_verified`, `verification_method`, and `status`.
 - `donor_email_verifications`, `request_verifications`, `opt_out_verifications`, `rate_limits`, `notification_settings`, `notification_deliveries`, and `test_notification_deliveries` tables with strict RLS policies.
@@ -86,6 +90,7 @@ This adds:
    supabase secrets set \
      RESEND_API_KEY=re_xxxxxxxxx \
      RESEND_FROM_EMAIL="Amrita Lifeline <alerts@your-verified-domain.edu>" \
+     RESEND_REPLY_TO=amritalifeline.support@gmail.com \
      WEBHOOK_SECRET=replace-with-at-least-16-char-random-secret \
      OTP_HMAC_SECRET=replace-with-32-byte-random-secret \
      ALLOWED_INSTITUTIONAL_EMAIL_DOMAINS="am.amrita.edu,am.students.amrita.edu,amrita.edu" \
@@ -101,20 +106,21 @@ This adds:
 
 3. **Deploy the Edge Functions:**
    ```bash
-   supabase functions deploy notify-matching-donors --no-verify-jwt
-   supabase functions deploy verify-donor-email --no-verify-jwt
-   supabase functions deploy verify-request-contact --no-verify-jwt
-   supabase functions deploy donor-opt-out --no-verify-jwt
-   supabase functions deploy send-test-notification --use-api
-   supabase functions deploy manage-coordinators --use-api
+   supabase functions deploy notify-matching-donors --project-ref "$SUPABASE_PROJECT_REF" --use-api --no-verify-jwt --yes
+   supabase functions deploy verify-donor-email --project-ref "$SUPABASE_PROJECT_REF" --use-api --no-verify-jwt --yes
+   supabase functions deploy verify-request-contact --project-ref "$SUPABASE_PROJECT_REF" --use-api --no-verify-jwt --yes
+   supabase functions deploy donor-opt-out --project-ref "$SUPABASE_PROJECT_REF" --use-api --no-verify-jwt --yes
+   supabase functions deploy manage-coordinators --project-ref "$SUPABASE_PROJECT_REF" --use-api --yes
+   supabase functions deploy send-test-notification --project-ref "$SUPABASE_PROJECT_REF" --use-api --yes
    ```
-   *(Gateway JWT verification remains enabled on `send-test-notification` and `manage-coordinators`; `manage-coordinators` additionally validates the caller's JWT and active `role = 'owner'` in `public.coordinators`.)*
+   Gateway JWT verification remains enabled on `manage-coordinators` and `send-test-notification`; these functions additionally validate the caller and active coordinator membership (and owner role for management).
 
-4. **Restricted Live Test-Email Demonstration (`DEMO_TEST_EMAIL`):**
-   - Set `DEMO_TEST_EMAIL` as a server-side Supabase Edge Function secret pointing to your own real institutional email address.
-   - Register yourself at `/donate` (e.g. `AB+`), verify your institutional email via the 6-digit code, and opt in to automated alerts.
-   - Submit a separate `AB+` request at `/request` and verify its contact.
-   - In the Coordinator Dashboard (**Blood Requests**), click **Send Test Email** (`TEST EMAIL - restricted to configured test recipient`). Only your verified, opted-in `DEMO_TEST_EMAIL` donor record receives the email, and the result is recorded in `public.test_notification_deliveries`.
+   The staging-only GitHub Actions workflow first checks all six Edge Function entry points with Deno, then deploys all six functions using staging-environment credentials and the same verification settings. It requires explicit staging confirmation, rejects the known production project reference, and never runs database migrations.
+
+4. **Restricted test notification (`DEMO_TEST_EMAIL`):**
+   - Configure this only for a mailbox controlled by the project operators. Never use a student's address or real student records to test email delivery.
+   - Test in a staging project with fictional records and an operator-controlled mailbox. The function only permits the server-configured recipient, and records the result in `public.test_notification_deliveries`.
+   - Do not treat a mocked/unit test as an actual provider delivery. This feature sends a real email when invoked with a configured Resend account; do not invoke it during development unless a deliberate controlled delivery is approved.
 
 4. **Configure the Supabase Database Webhook (for Automatic Mode):**
    - In Supabase Dashboard → **Database** → **Webhooks** → **Create a new hook**:
@@ -145,12 +151,8 @@ This adds:
 
 ## Coordinator Account Setup
 
-1. In Supabase Dashboard → **Authentication** → **Users**, create authorised coordinator accounts and disable public self-signups under **Providers** → **Email**.
-2. Add each coordinator's user UUID to `public.coordinators`:
-   ```sql
-   insert into public.coordinators (user_id, email, full_name, is_active)
-   values ('<auth-user-uuid>', 'coordinator@am.amrita.edu', 'Campus Coordinator', true);
-   ```
+1. Bootstrap the initial owner using the procedure in [`ADMIN_SETUP.md`](ADMIN_SETUP.md). The expected initial owner is `rahulvinaykumar68@gmail.com`; confirm the Auth user UUID before creating the owner membership.
+2. After an active owner exists, add or invite coordinators through **Coordinator Dashboard → Manage Coordinators**. Deactivate/reactivate memberships there as well. Do not use direct SQL or user-editable Auth metadata for ongoing membership changes.
 
 ---
 

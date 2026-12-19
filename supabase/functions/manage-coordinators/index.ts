@@ -1,69 +1,60 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import {
-  CoordinatorActionError,
-  executeManageCoordinatorAction,
+  createEdgeHandler,
+  jsonResponse,
+  logEvent,
+  readJsonObject,
+} from '../_shared/http.ts'
+import {
+  handleManageCoordinatorsHttp,
   type AuthAdminAdapter,
   type AuthUserSummary,
   type CoordinatorManagerStore,
-  type ManageCoordinatorAction,
   type ManagedCoordinatorRow,
 } from '../_shared/coordinatorManager.ts'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+function throwDbError(operation: string, error: { code?: string; message?: string } | null): never {
+  logEvent('manage-coordinators', 'database_error', {
+    operation,
+    code: error?.code ?? 'unknown',
   })
+  throw new Error(`Database operation failed: ${operation}.`)
 }
 
-Deno.serve(async (req: Request) => {
+Deno.serve(createEdgeHandler('manage-coordinators', async (req: Request) => {
+    const response = await (async (): Promise<Response> => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders })
+    return new Response('ok')
   }
 
   if (req.method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed' }, 405)
   }
 
-  const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ''
-  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+  const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').trim()
+  const anonKey = (Deno.env.get('SUPABASE_ANON_KEY') ?? '').trim()
+  const serviceRoleKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '').trim()
   const siteBaseUrl = (Deno.env.get('PUBLIC_SITE_URL') ?? 'https://amrita-lifeline.vercel.app').replace(
     /\/+$/,
     '',
   )
 
-  if (!supabaseUrl || !serviceRoleKey) {
-    return jsonResponse({ error: 'Server Supabase configuration is incomplete.' }, 500)
+  if (!supabaseUrl || !anonKey || !serviceRoleKey) {
+    logEvent('manage-coordinators', 'configuration_error', { code: 'missing_supabase_config' })
+    return jsonResponse({ error: 'Server configuration is incomplete.' }, 500)
   }
 
-  const authHeader = req.headers.get('Authorization') ?? ''
-  const jwt = authHeader.replace(/^Bearer\s+/i, '').trim()
-  if (!jwt) {
-    return jsonResponse({ error: 'Authentication required.' }, 401)
-  }
-
-  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
+  // Dedicated caller-auth client: validates the caller's JWT only.
+  const authClient = createClient(supabaseUrl, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   })
 
-  const {
-    data: { user: callerUser },
-    error: callerAuthError,
-  } = await adminClient.auth.getUser(jwt)
+  // Separate server-side service-role client: strictly for administrative DB & Auth Admin operations.
+  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  })
 
-  if (callerAuthError || !callerUser) {
-    return jsonResponse({ error: 'Invalid or expired authentication session.' }, 401)
-  }
-
-  const rawBody = (await req.json().catch(() => ({}))) as Partial<ManageCoordinatorAction>
-  if (!rawBody || typeof rawBody.action !== 'string') {
-    return jsonResponse({ error: 'Missing action.' }, 400)
-  }
+  const rawBody = await readJsonObject(req)
 
   const store: CoordinatorManagerStore = {
     async getCoordinatorByUserId(userId) {
@@ -72,7 +63,7 @@ Deno.serve(async (req: Request) => {
         .select('user_id, email, full_name, role, is_active, created_at')
         .eq('user_id', userId)
         .maybeSingle()
-      if (error) throw new Error(error.message)
+      if (error) throwDbError('getCoordinatorByUserId', error)
       return data as ManagedCoordinatorRow | null
     },
 
@@ -82,7 +73,7 @@ Deno.serve(async (req: Request) => {
         .select('user_id, email, full_name, role, is_active, created_at')
         .ilike('email', email.trim().toLowerCase())
         .maybeSingle()
-      if (error) throw new Error(error.message)
+      if (error) throwDbError('getCoordinatorByEmail', error)
       return data as ManagedCoordinatorRow | null
     },
 
@@ -91,7 +82,7 @@ Deno.serve(async (req: Request) => {
         .from('coordinators')
         .select('user_id, email, full_name, role, is_active, created_at')
         .order('created_at', { ascending: true })
-      if (error) throw new Error(error.message)
+      if (error) throwDbError('listCoordinators', error)
       return (data ?? []) as ManagedCoordinatorRow[]
     },
 
@@ -101,7 +92,7 @@ Deno.serve(async (req: Request) => {
         .select('user_id', { count: 'exact', head: true })
         .eq('role', 'owner')
         .eq('is_active', true)
-      if (error) throw new Error(error.message)
+      if (error) throwDbError('countActiveOwners', error)
       return count ?? 0
     },
 
@@ -112,7 +103,7 @@ Deno.serve(async (req: Request) => {
         .select('user_id, email, full_name, role, is_active, created_at')
         .single()
       if (error || !data) {
-        throw new Error(error?.message || 'Failed to save coordinator record.')
+        throwDbError('insertCoordinator', error ?? { message: 'Failed to save coordinator record.' })
       }
       return data as ManagedCoordinatorRow
     },
@@ -129,7 +120,7 @@ Deno.serve(async (req: Request) => {
         .select('user_id, email, full_name, role, is_active, created_at')
         .single()
       if (error || !data) {
-        throw new Error(error?.message || 'Failed to update coordinator status.')
+        throwDbError('setCoordinatorActive', error ?? { message: 'Failed to update coordinator status.' })
       }
       return data as ManagedCoordinatorRow
     },
@@ -141,7 +132,13 @@ Deno.serve(async (req: Request) => {
     const perPage = 200
     while (page <= 20) {
       const { data, error } = await adminClient.auth.admin.listUsers({ page, perPage })
-      if (error) throw new Error(error.message)
+      if (error) {
+        logEvent('manage-coordinators', 'auth_admin_error', {
+          operation: 'list_users',
+          code: error.status ? String(error.status) : 'unknown',
+        })
+        throw new Error('Coordinator account lookup failed.')
+      }
       const batch = data?.users ?? []
       for (const u of batch) {
         if (u.email) {
@@ -177,9 +174,13 @@ Deno.serve(async (req: Request) => {
       })
 
       if (error || !data?.user) {
+        logEvent('manage-coordinators', 'auth_admin_error', {
+          operation: 'invite',
+          code: error?.status ? String(error.status) : 'unknown',
+        })
         return {
           ok: false,
-          error: error?.message || 'Invitation email delivery failed.',
+          error: 'supabase_auth_invitation_failed',
         }
       }
 
@@ -195,21 +196,34 @@ Deno.serve(async (req: Request) => {
     },
   }
 
-  try {
-    const result = await executeManageCoordinatorAction(
-      store,
-      authAdmin,
-      callerUser.id,
-      rawBody as ManageCoordinatorAction,
-    )
-    return jsonResponse(result, 200)
-  } catch (err) {
-    if (err instanceof CoordinatorActionError) {
-      return jsonResponse({ error: err.message }, err.status)
-    }
-    return jsonResponse(
-      { error: err instanceof Error ? err.message : 'Coordinator management error.' },
-      500,
-    )
-  }
-})
+  const result = await handleManageCoordinatorsHttp({
+    authorizationHeader: req.headers.get('Authorization'),
+    async verifyCallerJwt(jwt) {
+      const {
+        data: { user },
+        error,
+      } = await authClient.auth.getUser(jwt)
+      if (error || !user) return null
+      return user.id
+    },
+    rawBody,
+    store,
+    authAdmin,
+  })
+
+  const rawAction = rawBody && typeof rawBody.action === 'string' ? rawBody.action : ''
+  const action = ['list', 'invite', 'add_existing', 'deactivate', 'reactivate'].includes(rawAction)
+    ? rawAction
+    : 'invalid'
+  logEvent('manage-coordinators', 'management_request_completed', {
+    operation: action,
+    status: result.status,
+    outcome: result.status < 400 ? 'success' : 'rejected',
+  })
+  return jsonResponse(result.body, result.status)
+    })()
+    return response
+  }, {
+    publicSiteUrl: Deno.env.get('PUBLIC_SITE_URL'),
+    allowedOrigins: Deno.env.get('ALLOWED_ORIGINS'),
+  }))

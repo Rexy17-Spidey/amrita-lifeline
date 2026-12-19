@@ -455,6 +455,32 @@ describe('Audit 6: Automation Logic & Consent Exclusion Scenarios', () => {
       text: 'Test',
     })
     expect(res.ok).toBe(false)
+
+    const { store } = createInMemoryStore({
+      request: SAMPLE_VERIFIED_REQUEST,
+      settings: { mode: 'automatic', coordinator_contact_notice: 'Coordinator' },
+      donors: [
+        {
+          id: 'd-provider-failure',
+          institutional_email: 'fictional.donor@am.amrita.edu',
+          email_verified_at: '2026-12-17T08:00:00Z',
+          blood_group: 'O+',
+          notification_consent: true,
+          notification_opt_out_at: null,
+          unsubscribe_token: 'd'.repeat(64),
+          affiliation: 'Student',
+          roll_number: 'AM.LS.U4BIT00004',
+        },
+      ],
+    })
+    const result = await processBloodRequestNotifications(store, provider, {
+      requestId: 'req-001',
+      source: 'coordinator',
+      siteBaseUrl: 'https://lifeline.example.edu',
+    })
+    expect(result.outcome).toBe('delivery_failed')
+    expect(result.sentCount).toBe(0)
+    expect(result.failedCount).toBe(1)
   })
 })
 

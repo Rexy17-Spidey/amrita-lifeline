@@ -502,8 +502,18 @@ export async function fetchManagedCoordinators(): Promise<ManagedCoordinatorView
 export async function inviteCoordinator(
   email: string,
   fullName: string,
-): Promise<{ coordinator: ManagedCoordinatorView; message: string }> {
-  return invokeEdgeFunctionWithError<{ coordinator: ManagedCoordinatorView; message: string }>(
+): Promise<{
+  coordinator: ManagedCoordinatorView
+  message: string
+  invitationStatus: 'accepted'
+  membershipStatus: 'created'
+}> {
+  return invokeEdgeFunctionWithError<{
+    coordinator: ManagedCoordinatorView
+    message: string
+    invitationStatus: 'accepted'
+    membershipStatus: 'created'
+  }>(
     'manage-coordinators',
     { action: 'invite', email, fullName },
     'Unable to send coordinator invitation.',

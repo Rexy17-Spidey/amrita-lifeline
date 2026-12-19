@@ -118,7 +118,13 @@ export interface NotificationDeliveryRecord {
 }
 
 export interface NotifyResultSummary {
-  outcome: 'sent' | 'paused' | 'manual_approval_required' | 'not_verified' | 'no_matching_donors'
+  outcome:
+    | 'sent'
+    | 'delivery_failed'
+    | 'paused'
+    | 'manual_approval_required'
+    | 'not_verified'
+    | 'no_matching_donors'
   matchedCount: number
   sentCount: number
   failedCount: number

@@ -55,6 +55,7 @@ export interface NotificationStore {
 export interface NotificationEngineResult {
   outcome:
     | 'sent'
+    | 'delivery_failed'
     | 'paused'
     | 'manual_approval_required'
     | 'not_verified'
@@ -163,7 +164,7 @@ export async function processBloodRequestNotifications(
     }
 
     return {
-      outcome: 'sent',
+      outcome: 'delivery_failed',
       matchedCount: eligibleDonors.length,
       sentCount: 0,
       failedCount: eligibleDonors.length,
@@ -208,6 +209,7 @@ export async function processBloodRequestNotifications(
       to: donor.institutional_email,
       subject: rendered.subject,
       text: rendered.text,
+      idempotencyKey: `blood-request:${slot.deliveryId}`,
     })
 
     if (result.ok) {
@@ -228,7 +230,7 @@ export async function processBloodRequestNotifications(
   }
 
   return {
-    outcome: 'sent',
+    outcome: sentCount === 0 && failedCount > 0 ? 'delivery_failed' : 'sent',
     matchedCount: eligibleDonors.length,
     sentCount,
     failedCount,
