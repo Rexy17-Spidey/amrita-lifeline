@@ -89,6 +89,58 @@ export async function getHashedClientIp(req: Request): Promise<string> {
 export interface RateLimitStore {
   getBucket(bucketKey: string): Promise<{ hit_count: number; window_started_at: string } | null>
   upsertBucket(bucketKey: string, hitCount: number, windowStartedAt: string): Promise<void>
+  consumeBucket?(
+    bucketKey: string,
+    maxHits: number,
+    windowSeconds: number,
+  ): Promise<{ allowed: boolean; retryAfterSeconds: number }>
+}
+
+interface RateLimitRpcResult {
+  data: unknown
+  error: { code?: string; message?: string } | null
+}
+
+export function createRateLimitStore(
+  consume: (
+    bucketKey: string,
+    maxHits: number,
+    windowSeconds: number,
+  ) => PromiseLike<RateLimitRpcResult>,
+): RateLimitStore {
+  return {
+    async getBucket() {
+      throw new Error('Atomic rate-limit RPC is required for production requests.')
+    },
+    async upsertBucket() {
+      throw new Error('Atomic rate-limit RPC is required for production requests.')
+    },
+    async consumeBucket(bucketKey, maxHits, windowSeconds) {
+      const { data, error } = await consume(bucketKey, maxHits, windowSeconds)
+      if (error) {
+        throw new Error(`Rate-limit operation failed (${error.code ?? 'unknown'}).`)
+      }
+
+      const result = Array.isArray(data) ? data[0] : data
+      if (
+        !result ||
+        typeof result !== 'object' ||
+        !('allowed' in result) ||
+        !('retry_after_seconds' in result)
+      ) {
+        throw new Error('Rate-limit operation returned an invalid response.')
+      }
+
+      const row = result as { allowed: unknown; retry_after_seconds: unknown }
+      if (typeof row.allowed !== 'boolean' || typeof row.retry_after_seconds !== 'number') {
+        throw new Error('Rate-limit operation returned an invalid response.')
+      }
+      return {
+        allowed: row.allowed,
+        retryAfterSeconds: Math.max(0, Math.ceil(row.retry_after_seconds)),
+      }
+    },
+  }
 }
 
 export async function consumeRateLimit(
@@ -97,6 +149,10 @@ export async function consumeRateLimit(
   maxHits: number,
   windowSeconds: number,
 ): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+  if (store.consumeBucket) {
+    return store.consumeBucket(bucketKey, maxHits, windowSeconds)
+  }
+
   const nowMs = Date.now()
   const existing = await store.getBucket(bucketKey)
 

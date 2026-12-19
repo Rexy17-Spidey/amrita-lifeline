@@ -235,8 +235,8 @@ begin
 end;
 $$;
 
-grant execute on function public.withdraw_notification_consent_by_token(uuid) to anon, authenticated;
-grant execute on function public.withdraw_notification_consent_by_contact(text, text) to anon, authenticated;
+revoke all on function public.withdraw_notification_consent_by_token(uuid) from public, anon, authenticated;
+revoke all on function public.withdraw_notification_consent_by_contact(text, text) from public, anon, authenticated;
 
 -- 6. Enable RLS & refresh policies
 alter table public.request_verifications enable row level security;

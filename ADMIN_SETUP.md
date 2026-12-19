@@ -69,3 +69,17 @@ This guide explains how to authorise your first campus coordinator account secur
 2. **Unauthorised Authenticated Users Are Blocked:** If an authenticated Supabase user exists in `auth.users` without an active row (`is_active = true`) in `public.coordinators`, `verifyCurrentCoordinator()` returns `null`, signs them out on `/coordinator/login`, and all RLS policies (`public.is_authorised_coordinator()`) deny `SELECT`/`UPDATE`/`DELETE` access on `donors`, `blood_requests`, `notification_settings`, and `notification_deliveries`.
 3. **Public Visitors Cannot Access Private Data:** Unauthenticated visitors accessing `/coordinator` are redirected to `/coordinator/login`, and Supabase RLS blocks public `SELECT` queries on `donors` and `blood_requests`.
 4. **No Self-Promotion:** `public.coordinators` has RLS enabled with `SELECT` restricted to `user_id = auth.uid()` and **zero** client `INSERT`, `UPDATE`, or `DELETE` policies, preventing users from promoting themselves to coordinators.
+
+## Ongoing Coordinator Administration
+
+After the initial owner is active, use **Coordinator Dashboard → Manage Coordinators** to invite a new coordinator, add an existing Supabase Auth account, deactivate/reactivate a membership, or review the membership list. The management Edge Function independently validates the caller's Supabase JWT and checks the caller's current active `owner` membership on every request. Do not add coordinators by editing `user_metadata`, and do not give coordinator accounts direct SQL access.
+
+Deactivation updates the membership in `public.coordinators`; privileged Edge Function and RLS checks consult that active membership, so a still-valid Auth session does not preserve coordinator access. The last active owner cannot be deactivated or demoted. Keep at least two active owners if operationally feasible; if the only owner account is lost, restore ownership through an authenticated database administrator using a reviewed, audited recovery procedure.
+
+The initial owner email is `rahulvinaykumar68@gmail.com`. It is not a hard-coded application privilege: the authoritative permission is the active `owner` row linked to that user's Supabase Auth UUID. After applying `20261220_last_active_owner_delete_guard.sql`, database triggers serialize owner deactivation, demotion and deletion checks; deleting an Auth user that would cascade away the final active owner is rejected too.
+
+## Applying Incremental Migrations
+
+For an existing database, inspect the deployed schema and migration history first. Execute only migrations that are not already represented in that database, in the order documented in the root [README](README.md). Apply `20261219_notification_reliability.sql`, then `20261220_last_active_owner_delete_guard.sql`, after the existing coordinator migrations and before deploying code that depends on them. The migrations are not run by the deployment workflow. Take/verify a backup and test the SQL against a staging project first; never paste them into production without a change window and rollback plan.
+
+Do not use `schema.sql` as an upgrade script on a populated project. It describes the expected full schema for a fresh installation; incremental migrations are the supported upgrade path.

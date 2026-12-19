@@ -12,12 +12,32 @@ create extension if not exists pgcrypto;
 alter table public.donors
   add column if not exists email_verified_at timestamptz;
 
-alter table public.donors
-  alter column unsubscribe_token drop default;
+do $$
+declare
+  v_data_type text;
+begin
+  select data_type into v_data_type
+  from information_schema.columns
+  where table_schema = 'public'
+    and table_name = 'donors'
+    and column_name = 'unsubscribe_token';
 
-alter table public.donors
-  alter column unsubscribe_token type text
-  using encode(gen_random_bytes(32), 'hex');
+  if v_data_type is null then
+    raise exception 'public.donors.unsubscribe_token is missing.';
+  end if;
+
+  if v_data_type not in ('text', 'character varying') then
+    alter table public.donors
+      alter column unsubscribe_token drop default;
+    alter table public.donors
+      alter column unsubscribe_token type text
+      using encode(gen_random_bytes(32), 'hex');
+  end if;
+
+  update public.donors
+  set unsubscribe_token = encode(gen_random_bytes(32), 'hex')
+  where unsubscribe_token !~ '^[0-9a-f]{64}$';
+end $$;
 
 alter table public.donors
   alter column unsubscribe_token set default encode(gen_random_bytes(32), 'hex');
@@ -42,7 +62,11 @@ set
     when verification_method = 'coordinator' and contact_verified = true then contact_verified_at
     else null
   end
-where contact_verified = true;
+where contact_verified = true
+  and email_verified = false
+  and email_verified_at is null
+  and phone_verified = false
+  and phone_verified_at is null;
 
 -- 3. Verification & Rate-Limit tables (service_role only)
 create table if not exists public.donor_email_verifications (
